@@ -1,26 +1,25 @@
 # Notice
 
-Copyright © 2026 Vahe Aramyan. All rights reserved except as granted by the
-[PolyForm Strict License 1.0.0](LICENSE.md).
+Umbera Core
+Copyright © 2026 Umbera (https://umbera.app)
 
-## What the license allows
-
-This repository is **source available** so that the security of Umbera can be independently reviewed.
-You may read, build and test the code, and use it for non-commercial research and evaluation.
-You may not use it in a product or service, modify it, create derivative works from it, or
-redistribute it.
-
-For any other use, including commercial licensing, contact **info@umbera.app**.
+This product is licensed under the [Apache License 2.0](LICENSE).
 
 ## Trademarks
 
-"Umbera", the Umbera name and the eclipse logo are trademarks of Vahe Aramyan. The license does not
-grant any right to use them. Applications or services must not use the Umbera name or logo, or any
-confusingly similar mark, to identify themselves.
+"Umbera", the Umbera name and the eclipse logo are trademarks of Umbera. The license does not
+grant any right to use them (Apache License 2.0, section 6). Applications or services built with this
+code must not use the Umbera name or logo, or any confusingly similar mark, to identify themselves.
 
 ## Third-party components
 
 The Rust core depends on third-party crates under their own licenses (MIT, Apache-2.0 or BSD),
-including OpenMLS, RustCrypto (`ml-kem`, `ml-dsa`, `aes-gcm`, `hkdf`, `argon2`, `sha2`, `k256`),
-dalek-cryptography (`curve25519-dalek`, `x25519-dalek`, `ed25519-dalek`), `uniffi` and `lopdf`.
-They are fetched by Cargo and are not redistributed in this repository.
+including OpenMLS (`openmls`, `openmls_rust_crypto`, `openmls_libcrux_crypto`, MIT), libcrux (the X-Wing
+KEM used through `openmls_libcrux_crypto`, Apache-2.0), RustCrypto (`ml-kem`, `ml-dsa`, `aes-gcm`, `hkdf`,
+`argon2`, `sha2`, `k256`), dalek-cryptography (`curve25519-dalek`, `x25519-dalek`, `ed25519-dalek`),
+`uniffi` and `lopdf`. The tests also use OpenMLS 0.6 to check compatibility with the previous core.
+
+The Go reference in `communities/pqc` depends on Cloudflare CIRCL (`github.com/cloudflare/circl`,
+BSD-3-Clause) and `golang.org/x/crypto` (BSD-3-Clause).
+
+These components are fetched by Cargo and Go and are not redistributed in this repository.

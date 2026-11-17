@@ -4,11 +4,15 @@
 
 # Umbera Protocol
 
-**Version 1** · applies to Umbera for Android and iOS
+**Version 1**, with the additions of Umbera 2.1.0 (Android, iOS) and Umbera Desktop 1.0.0 (Windows, macOS, Linux)
 
 This document describes how Umbera clients encrypt, address and deliver messages, and exactly what
 the relay server can and cannot observe. Every statement here can be checked against the code in
 [`core/`](../core) and [`kotlin/`](../kotlin).
+
+Sections 6, 7, 11 and 12 describe the version-1 formats and, under **2.1.0**, the newer formats that
+are used once both sides run 2.1.0 or Desktop 1.0.0. Every post-quantum mechanism, with code
+references and tests, is listed in [PQ_STATUS.md](PQ_STATUS.md).
 
 ## Contents
 
@@ -35,7 +39,7 @@ the relay server can and cannot observe. Every statement here can be checked aga
 | Goal | How it is achieved |
 |---|---|
 | Confidentiality against today's and future adversaries | Hybrid X25519 + ML-KEM-1024 for every key agreement |
-| Forward secrecy and break-in recovery | Double Ratchet for 1:1, MLS epochs for groups |
+| Forward secrecy and break-in recovery | Double Ratchet with a periodic ML-KEM-1024 root step for 1:1, MLS epochs (X-Wing) for groups |
 | The relay does not learn the sender | Sealed sender: the sender's identity is inside the ciphertext |
 | The relay does not learn who talks to whom | Rendezvous addresses known only to the two peers, rotated weekly |
 | No identifiers outside the app | Accounts are a username; no phone number or e-mail is collected |
@@ -89,7 +93,7 @@ Source: [`HybridKeyExchange.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core
 
 ## 5. One-to-one sessions: Double Ratchet
 
-Conversations use the Double Ratchet algorithm over X25519:
+Conversations use the Double Ratchet algorithm over X25519, with a post-quantum root step (below):
 
 ```
 (root_key, chain_key) = HKDF-SHA256(ikm = DH_output, salt = root_key, info = "root",  L = 64)
@@ -107,6 +111,10 @@ being useful after the next round-trip (break-in recovery). Old message keys are
 (forward secrecy).
 
 Source: [`DoubleRatchet.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/DoubleRatchet.kt).
+
+**Post-quantum root key.** An ML-KEM-1024 shared secret is mixed into the root key on session start and again every 20
+new chains or every 24 h (ratchet version `root+mlkem1024`), so the root key also depends on a
+post-quantum secret. The 2.0.x apps speak the same ratchet version. Tests: Kotlin `PqRatchetTest`.
 
 ## 6. Sealed sender
 
@@ -148,6 +156,15 @@ ephemeral key and ciphertext.
 
 Source: [`MessageEncryption.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/MessageEncryption.kt).
 
+**2.1.0: envelope v3.** The full envelope v3 uses an ephemeral X25519 key and an ML-KEM-1024
+encapsulation, with HKDF salted by the transcript hash (both public keys and the KEM ciphertext), and
+AES-256-GCM. Between full envelopes, up to 49 short envelopes v3s (at most 24 h) use a fresh ephemeral
+X25519 key plus a one-way chain from the hybrid pair secret of the last confirmed full envelope.
+Rust and Kotlin produce identical bytes for the same inputs
+([`core/src/sealv3.rs`](../core/src/sealv3.rs), [`tests/vectors/seal-v3-vectors.txt`](../core/tests/vectors/seal-v3-vectors.txt)).
+
+Source: [`SealV3.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/SealV3.kt).
+
 ## 7. Rendezvous addressing
 
 <p align="center"><img src="assets/rendezvous.svg" alt="Rendezvous addressing" width="100%"></p>
@@ -167,6 +184,10 @@ rendezvous_id = hex(HKDF-SHA256(ikm  = shared,
 - Each direction has its own address (`from`/`to` are swapped for the reverse direction).
 - Addresses rotate every week; receivers poll the current and the previous epoch.
 - The relay cannot link two rendezvous IDs to the same person, nor tell which two people share one.
+
+**2.1.0.** Between two 2.1.0 apps, the address is derived from a direction secret of the hybrid v3
+exchange (X25519 + ML-KEM-1024) instead of the X25519 secret alone, and still changes every week at the
+same moment for everyone. Source: [`RendezvousV2.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/RendezvousV2.kt).
 
 ## 8. Reading a mailbox
 
@@ -196,6 +217,10 @@ Payloads are padded to size buckets before delivery so that message length leaks
 | ≤ 16 KiB | 16 KiB |
 | larger | next multiple of 4 KiB |
 
+When several envelopes are sent in one burst (for example to the members of a group), a sender may pad
+an envelope to the *next* bucket instead (`pad(payload, bump = true)`), so a burst does not consist of
+envelopes of one size. The format is unchanged; `unpad` on older clients reads it the same way.
+
 Source: [`RendezvousPadding.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/RendezvousPadding.kt).
 
 ## 10. Proof of work
@@ -208,7 +233,9 @@ challenge = rid || ":" || hex(SHA-256(payload))
 find stamp such that SHA-256(challenge || ":" || stamp) has ≥ 15 leading zero bits   // default difficulty
 ```
 
-This costs a phone a fraction of a second per message and makes bulk spam expensive.
+This costs a phone a fraction of a second per message and makes bulk spam expensive. The search hashes the
+fixed prefix once and only the last block per attempt (`Sha256Pure.solveDecimalSuffix`); the stamp and the
+check are unchanged.
 
 Source: [`RendezvousPow.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/RendezvousPow.kt).
 
@@ -228,21 +255,45 @@ Source: [`RendezvousPow.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/cry
 Source: [`FileEncryption.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/FileEncryption.kt),
 [`HybridFileKeyWrap.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/HybridFileKeyWrap.kt).
 
+**2.1.0: file wrap v2.** The file key is wrapped with X25519 + ML-KEM-1024 bound to the transcript of the
+exchange, like envelope v3. Source: [`SealV3.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/SealV3.kt).
+
 ## 12. Groups: MLS
 
-Groups use the Messaging Layer Security protocol (RFC 9420) through OpenMLS.
+Groups use the Messaging Layer Security protocol (RFC 9420) through OpenMLS 0.9.2.
 
 | Parameter | Value |
 |---|---|
-| Ciphersuite | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` |
-| Max members | 20 |
+| Ciphersuite, new groups | `MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519` (0x004D): X-Wing KEM = X25519 + ML-KEM-768 |
+| Ciphersuite, groups with a 2.0.x member | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` (0x0001) |
+| Max members | 20 people |
+| Max leaves | 20 while any leaf runs the previous core; 100 (20 people × phone + 4 computers) once every leaf announces `0xF0D1` |
+| Capability labels (RFC 9420 private range) | `0xF0D1` linked devices, `0xF0D2` X-Wing support |
+
+New groups are created on X-Wing. Support is decided by the `0xF0D2` label in a member's leaf
+capabilities, not by the suite list (the previous core lists 0x004D without supporting it); a group that
+includes a member without the label stays on 0x0001. An existing group moves to X-Wing by itself once every
+member supports it, keeping the same group, members, history and each member's leaf signature key.
+The X-Wing KEM comes from `openmls_libcrux_crypto`; every other primitive of both suites runs on
+RustCrypto ([`provider.rs`](../core/src/provider.rs)). The stored state format is unchanged from the
+previous core, and [`tests/compat_v06.rs`](../core/tests/compat_v06.rs) runs the new core against the
+previous one (OpenMLS 0.6) in mixed groups.
+
+On top of MLS, the app signs every Commit, Proposal and Welcome with ML-DSA-65 and protects application
+messages with a per-sender hash chain and an ML-DSA-65 checkpoint
+([`GroupPqSig.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/GroupPqSig.kt)). Each device
+refreshes its own leaf every 7 days, after 100 own packets or after a long idle period
+([`GroupRekeyPolicy.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/mls/GroupRekeyPolicy.kt)).
 
 The relay has no concept of a group: group messages are fanned out to the members' pairwise rendezvous
 addresses. The member cap is therefore enforced **cryptographically by every client** — an honest
 client refuses to merge a commit that would exceed it, so a malicious admin cannot force extra members
-onto other devices. Call media keys are derived from the group with MLS `export_secret`.
+onto other devices.
 
-Source: [`lib.rs`](../core/src/lib.rs), [`MlsEngine.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/MlsEngine.kt).
+Source: [`lib.rs`](../core/src/lib.rs), [`provider.rs`](../core/src/provider.rs),
+[`MlsManager.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/mls/MlsManager.kt),
+[`MlsEngine.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/MlsEngine.kt).
+The full list of post-quantum mechanisms is in [PQ_STATUS.md](PQ_STATUS.md).
 
 ## 13. Abuse reports: message franking
 
@@ -274,6 +325,21 @@ node = SHA-256(0x01 || left || right)
 Clients verify an inclusion proof against a signed tree head (Ed25519) before trusting new keys and
 warn the user if a contact's keys change unexpectedly.
 
+```
+sth_message    = "KT-STH-v1|" tree_size "|" root_hash "|" timestamp                      // Ed25519
+sth_pq_message = "KT-STH-PQ-v1|" tree_size "|" root_hash "|" timestamp "|" ed25519_pub     // ML-DSA-65
+```
+
+A tree head may also carry an ML-DSA-65 co-signature over `sth_pq_message`, which binds it to the Ed25519
+key. When present it is verified; once a client has pinned the ML-DSA-65 key of the log, a tree head
+without a valid co-signature from that key is rejected. A tree head without a co-signature is accepted
+only while no ML-DSA-65 key is pinned.
+
+A claim that a contact has no entry in the log is accepted only as a signed absence statement
+(`"KT-ABSENT-v1|" user_id "|" tree_size "|" root_hash "|" created_at_ms "|" timestamp`, Ed25519, with an
+optional ML-DSA-65 co-signature over the `KT-ABSENT-PQ-v1` form that also includes the Ed25519 key). It is
+checked against the asked user ID and the pinned log keys in the same way.
+
 Source: [`KeyTransparencyVerifier.kt`](../kotlin/src/commonMain/kotlin/app/umbera/core/crypto/KeyTransparencyVerifier.kt).
 
 ## 15. Domain-separation labels
@@ -296,4 +362,4 @@ source files listed below.
 
 ---
 
-<p align="center"><sub>© 2026 Vahe Aramyan · <a href="https://umbera.app">umbera.app</a> · <a href="../LICENSE.md">PolyForm Strict 1.0.0</a></sub></p>
+<p align="center"><sub>© 2026 Umbera · <a href="https://umbera.app">umbera.app</a> · <a href="../LICENSE">Apache-2.0</a></sub></p>
